@@ -73,6 +73,22 @@ pub async fn add_org(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn add_personal_account(
+    app: AppHandle,
+    engine: EngineState<'_>,
+    login: String,
+    auth: OrgAuth,
+    token: Option<String>,
+    repo_scope: RepoScope,
+) -> Result<()> {
+    engine
+        .add_personal_account(&login, auth, token.as_deref(), repo_scope, None)
+        .await?;
+    emit_view(&app, &engine);
+    Ok(())
+}
+
 /// The GitHub CLI's install/login state, for Settings.
 #[tauri::command]
 pub async fn get_gh_status() -> fleet::gh::GhStatus {

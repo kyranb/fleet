@@ -23,6 +23,7 @@ impl Fixture {
         let mut f = Fixture {
             config: AppConfig {
                 orgs: vec![OrgConfig {
+                    kind: GithubAccountKind::Organization,
                     login: "Acme".into(),
                     api_base: default_api_base(),
                     repo_scope: RepoScope::Recent { max_repos: 10 },
@@ -85,6 +86,7 @@ fn peer(id: &str, host: &str, os: &str, online: bool) -> TailnetPeer {
 
 fn gh(id: u64, name: &str, status: &str, busy: bool, labels: &[&str]) -> GhRunner {
     GhRunner {
+        repo: None,
         id,
         name: name.into(),
         os: "macOS".into(),

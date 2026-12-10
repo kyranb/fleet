@@ -220,6 +220,7 @@ async fn runner_bound_reports_error_instead_of_partial_success() {
 fn configured_engine(dir: &std::path::Path, base: String, secrets: Arc<dyn SecretStore>) -> Engine {
     let config = AppConfig {
         orgs: vec![OrgConfig {
+            kind: fleet::model::GithubAccountKind::Organization,
             login: "acme".into(),
             api_base: base,
             repo_scope: scope(),

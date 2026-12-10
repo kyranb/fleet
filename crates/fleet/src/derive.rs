@@ -193,15 +193,25 @@ impl GithubIndex {
             .unwrap_or_default();
         for org_cfg in &config.orgs {
             let org = org_cfg.login.to_lowercase();
-            let Some(o) = obs.github.get(&org) else { continue };
+            let personal = org_cfg.kind == GithubAccountKind::Personal;
+            let Some(o) = obs.github.get(&org_cfg.key()) else {
+                continue;
+            };
             if let Some(runners) = &o.runners {
                 let stale = now - runners.at > GITHUB_STALE_AFTER;
                 for r in &runners.value {
                     let i = idx.runners.len();
-                    idx.by_name.insert((org.clone(), r.name.to_lowercase()), i);
+                    if !personal {
+                        idx.by_name.insert((org.clone(), r.name.to_lowercase()), i);
+                    }
+                    let scope = r.repo.clone().unwrap_or_else(|| org.clone());
                     idx.runners.push(GhEntry {
-                        key: format!("gh:{org}:{}", r.id),
-                        org: org.clone(),
+                        key: if personal {
+                            format!("gh:repo:{scope}:{}", r.id)
+                        } else {
+                            format!("gh:{org}:{}", r.id)
+                        },
+                        org: scope,
                         runner: r.clone(),
                         at: runners.at,
                         stale,
@@ -217,7 +227,8 @@ impl GithubIndex {
             {
                 for job in jobs.value.jobs.iter().filter(|j| j.status == "in_progress") {
                     if let Some(rid) = job.runner_id.filter(|id| *id != 0) {
-                        idx.jobs_by_runner.insert((org.clone(), rid), job.clone());
+                        let scope = if personal { job.repo.to_lowercase() } else { org.clone() };
+                        idx.jobs_by_runner.insert((scope, rid), job.clone());
                     }
                 }
             }
@@ -419,10 +430,11 @@ fn queue_view(
             continue;
         }
         let org = org_cfg.login.to_lowercase();
-        if obs.github.get(&org).is_some_and(|o| o.jobs_error.is_some()) {
+        let key = org_cfg.key();
+        if obs.github.get(&key).is_some_and(|o| o.jobs_error.is_some()) {
             view.complete = false;
         }
-        let Some(jobs) = obs.github.get(&org).and_then(|o| o.jobs.as_ref()) else {
+        let Some(jobs) = obs.github.get(&key).and_then(|o| o.jobs.as_ref()) else {
             view.complete = false;
             continue;
         };
@@ -435,7 +447,14 @@ fn queue_view(
             let compatible: Vec<&GhEntry> = gh
                 .runners
                 .iter()
-                .filter(|r| r.org == org && labels::is_compatible(&job.labels, &r.runner.labels))
+                .filter(|r| {
+                    let scope = if org_cfg.kind == GithubAccountKind::Personal {
+                        job.repo.to_lowercase()
+                    } else {
+                        org.clone()
+                    };
+                    r.org == scope && labels::is_compatible(&job.labels, &r.runner.labels)
+                })
                 .collect();
             if compatible.is_empty() && !labels::targets_self_hosted(&job.labels) {
                 view.other_queued += 1;
@@ -506,8 +525,9 @@ fn org_statuses(config: &AppConfig, obs: &Observations) -> Vec<OrgStatusView> {
         .orgs
         .iter()
         .map(|cfg| {
-            let o = obs.github.get(&cfg.login.to_lowercase());
+            let o = obs.github.get(&cfg.key());
             OrgStatusView {
+                kind: cfg.kind,
                 login: cfg.login.clone(),
                 has_token: o.is_none_or(|o| !o.missing_token),
                 runners_as_of: o.and_then(|o| o.runners.as_ref()).map(|r| r.at),

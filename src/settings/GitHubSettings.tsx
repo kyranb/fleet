@@ -9,14 +9,26 @@ import { Icon } from "../components/icons";
 import { CopyValue } from "../components/CopyValue";
 import { commands, isTauri } from "../lib/tauri";
 
+type AccountKind = "organization" | "personal";
+
+// Missing kinds in older configurations are organizations.
+function accountKey(account: { login: string; kind?: AccountKind }): string {
+  return account.kind === "personal" ? `personal:${account.login.toLowerCase()}` : account.login;
+}
+
+function validPersonalScope(scope: RepoScope): boolean {
+  return scope.kind === "selected" && scope.repos.length >= 1 && scope.repos.length <= 50
+    && scope.repos.every((repo) => /^[A-Za-z0-9_.-]+$/.test(repo) && repo !== "." && repo !== "..");
+}
+
 export function GitHubSettings({ orgs, status }: { orgs: OrgConfig[]; status: OrgStatusView[] }) {
   const [adding, setAdding] = useState(false);
-  const statusFor = (login: string) => status.find((o) => o.login.toLowerCase() === login.toLowerCase());
+  const statusFor = (org: OrgConfig) => status.find((o) => accountKey(o).toLowerCase() === accountKey(org).toLowerCase());
   return (
     <section>
       <div className="mb-2 flex flex-wrap items-end justify-between gap-3 px-1">
         <div>
-          <h2 className="text-[13px] font-semibold text-ink">Organizations</h2>
+          <h2 className="text-[13px] font-semibold text-ink">GitHub accounts</h2>
           <p className="mt-0.5 text-[12px] text-ink-2">
             Fleet reads jobs and runners. It never writes to GitHub.
           </p>
@@ -24,18 +36,18 @@ export function GitHubSettings({ orgs, status }: { orgs: OrgConfig[]; status: Or
         {!adding && (
           <Button small onClick={() => setAdding(true)} disabled={!isTauri}>
             <Icon name="plus" size={12} />
-            Add organization…
+            Add account…
           </Button>
         )}
       </div>
 
       <div className="space-y-3">
         {orgs.map((o) => (
-          <OrgRow key={o.login} org={o} status={statusFor(o.login)} />
+          <OrgRow key={accountKey(o)} org={o} status={statusFor(o)} />
         ))}
         {orgs.length === 0 && !adding && (
           <Card className="px-4 py-3 text-[12.5px] text-ink-2">
-            No GitHub organizations connected yet.
+            No GitHub accounts connected yet.
           </Card>
         )}
         {adding && <AddOrg close={() => setAdding(false)} />}
@@ -61,6 +73,8 @@ function scopeText(s: RepoScope): string {
 }
 
 function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
+  const personal = accountKey(org).startsWith("personal:");
+  const key = accountKey(org);
   const [mode, setMode] = useState<"view" | "token" | "scope" | "remove">("view");
   const [token, setToken] = useState("");
   const [scope, setScope] = useState<RepoScope>(org.repoScope);
@@ -90,8 +104,9 @@ function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
             {org.login.slice(0, 1).toUpperCase()}
           </span>
           <div className="min-w-0">
-            <CopyValue value={org.login} label="Organization" className="text-[13px] font-semibold text-ink" truncate />
+            <CopyValue value={org.login} label={personal ? "Personal account" : "Organization"} className="text-[13px] font-semibold text-ink" truncate />
             <div className="text-[11.5px] text-ink-3">
+              {personal && <>Personal account · </>}
               {status?.runnersAsOf ? <>Runners checked <TimeAgo iso={status.runnersAsOf} /></> : "Waiting for first check"}
             </div>
           </div>
@@ -120,7 +135,7 @@ function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {org.auth === "token" && (
-              <Button small disabled={save.isPending} onClick={() => save.mutate(() => commands.useGhForOrg(org.login))}>
+              <Button small disabled={save.isPending} onClick={() => save.mutate(() => commands.useGhForOrg(key))}>
                 Use gh login
               </Button>
             )}
@@ -130,7 +145,7 @@ function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
           </div>
         </div>
         {mode === "token" && (
-          <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate(() => commands.updateOrgToken(org.login, token)); }}>
+          <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate(() => commands.updateOrgToken(key, token)); }}>
             <input className="input min-w-0 flex-1" type="password" placeholder="New token" value={token} onChange={(e) => setToken(e.target.value)} autoFocus />
             <Button small type="submit" variant="primary" disabled={!token || save.isPending}>
               {save.isPending ? "Checking…" : "Save"}
@@ -145,7 +160,7 @@ function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[13px] text-ink">Repositories watched for jobs</div>
-            <div className="mt-0.5 text-[11.5px] text-ink-3">Runners are listed for the whole organization</div>
+            <div className="mt-0.5 text-[11.5px] text-ink-3">{personal ? "Runners are listed for the selected repositories" : "Runners are listed for the whole organization"}</div>
           </div>
           <div className="flex items-center gap-2.5">
             <span className="text-[12.5px] text-ink-2">{scopeText(org.repoScope)}</span>
@@ -153,10 +168,10 @@ function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
           </div>
         </div>
         {mode === "scope" && (
-          <form className="mt-3" onSubmit={(e) => { e.preventDefault(); save.mutate(() => commands.setOrgScope(org.login, scope)); }}>
-            <ScopePicker value={scope} onChange={setScope} />
+          <form className="mt-3" onSubmit={(e) => { e.preventDefault(); if (!personal || validPersonalScope(scope)) save.mutate(() => commands.setOrgScope(key, scope)); }}>
+            <ScopePicker value={scope} onChange={setScope} personal={personal} />
             <div className="mt-2.5 flex gap-2">
-              <Button small type="submit" variant="primary" disabled={save.isPending}>Save</Button>
+              <Button small type="submit" variant="primary" disabled={save.isPending || (personal && !validPersonalScope(scope))}>Save</Button>
               <Button small variant="ghost" onClick={() => show("view")}>Cancel</Button>
             </div>
           </form>
@@ -189,7 +204,7 @@ function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
         {mode === "remove" ? (
           <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <span className="min-w-0 flex-1 text-ink-2">Remove {org.login}? Any stored Keychain token will be deleted.</span>
-            <Button small variant="danger" disabled={save.isPending} onClick={() => save.mutate(() => commands.removeOrg(org.login))}>
+            <Button small variant="danger" disabled={save.isPending} onClick={() => save.mutate(() => commands.removeOrg(key))}>
               Remove
             </Button>
             <Button small variant="ghost" onClick={() => show("view")}>Cancel</Button>
@@ -198,7 +213,7 @@ function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
           <div className="flex items-center justify-between gap-3">
             <span className="text-[11.5px] text-ink-3">Removing stops monitoring and deletes its token from the Keychain</span>
             <button type="button" className="shrink-0 text-[12.5px] text-bad hover:underline" onClick={() => show("remove")}>
-              Remove organization…
+              {personal ? "Remove personal account…" : "Remove organization…"}
             </button>
           </div>
         )}
@@ -208,17 +223,17 @@ function OrgRow({ org, status }: { org: OrgConfig; status?: OrgStatusView }) {
   );
 }
 
-function ScopePicker({ value, onChange }: { value: RepoScope; onChange: (s: RepoScope) => void }) {
+function ScopePicker({ value, onChange, personal = false }: { value: RepoScope; onChange: (s: RepoScope) => void; personal?: boolean }) {
   const [max, setMax] = useState(value.kind === "recent" ? value.maxRepos : 20);
   const [repos, setRepos] = useState(value.kind === "selected" ? value.repos.join("\n") : "");
   const parseRepos = (t: string) =>
     t
       .split(/[\s,]+/)
-      .map((r) => r.trim().split("/").pop()!)
+      .map((r) => personal ? r.trim() : r.trim().split("/").pop()!)
       .filter(Boolean);
   return (
     <div className="space-y-1.5 text-[12.5px]">
-      <label className="flex items-center gap-2">
+      {!personal && <label className="flex items-center gap-2">
         <input type="radio" checked={value.kind === "recent"} onChange={() => onChange({ kind: "recent", maxRepos: max })} />
         <span>The</span>
         <input
@@ -234,7 +249,7 @@ function ScopePicker({ value, onChange }: { value: RepoScope; onChange: (s: Repo
           }}
         />
         <span>most recently active repositories</span>
-      </label>
+      </label>}
       <label className="flex items-start gap-2">
         <input className="mt-1" type="radio" checked={value.kind === "selected"} onChange={() => onChange({ kind: "selected", repos: parseRepos(repos) })} />
         <div className="flex-1">
@@ -252,25 +267,25 @@ function ScopePicker({ value, onChange }: { value: RepoScope; onChange: (s: Repo
           )}
         </div>
       </label>
-      <label className="flex items-center gap-2">
+      {!personal && <label className="flex items-center gap-2">
         <input type="radio" checked={value.kind === "none"} onChange={() => onChange({ kind: "none" })} />
         <span>Runner status only (no jobs or queue)</span>
-      </label>
+      </label>}
       <p className="text-[11.5px] text-ink-3">
-        GitHub has no organization-wide job list, so each repository in scope costs a few API calls per check. Unchanged
-        responses don't count against the rate limit.
+        {personal ? "Enter 1–50 repository names owned by this personal account, separated by commas or whitespace. Use names only, not owner/repo or URLs. Fleet reads runners and jobs from these repositories."
+          : "GitHub has no organization-wide job list, so each repository in scope costs a few API calls per check. Unchanged responses don't count against the rate limit."}
       </p>
     </div>
   );
 }
 
-function GhStatusLine() {
+function GhStatusLine({ personal = false }: { personal?: boolean }) {
   const { data: gh, refetch, isFetching } = useQuery({ queryKey: ["gh-status"], queryFn: commands.getGhStatus });
   if (!gh) return <div className="text-[12px] text-ink-3">Checking the GitHub CLI…</div>;
   return (
     <div className="rounded-[8px] border border-line bg-sunken px-3 py-2 text-[12px]">
       <div className="flex items-center gap-2">
-        {gh.login && !gh.missingRunnersScope ? (
+        {gh.login && (personal || !gh.missingRunnersScope) ? (
           <Pill tone="ok">gh: {gh.login}</Pill>
         ) : gh.login ? (
           <Pill tone="warn">gh: {gh.login}</Pill>
@@ -282,8 +297,8 @@ function GhStatusLine() {
           {isFetching ? "Checking…" : "Check again"}
         </button>
       </div>
-      {gh.problem && <div className="mt-1 text-ink-2">{gh.problem}</div>}
-      {gh.fix && (
+      {gh.problem && !(personal && gh.login && gh.missingRunnersScope) && <div className="mt-1 text-ink-2">{gh.problem}</div>}
+      {gh.fix && !(personal && gh.login && gh.missingRunnersScope) && (
         <div className="mt-1 break-words">
           Run in Terminal: <CopyValue value={gh.fix} label="Command"><code className="rounded bg-card px-1">{gh.fix}</code></CopyValue>
         </div>
@@ -293,12 +308,14 @@ function GhStatusLine() {
 }
 
 function AddOrg({ close }: { close: () => void }) {
+  const [kind, setKind] = useState<AccountKind>("organization");
+  const personal = kind === "personal";
   const [login, setLogin] = useState("");
   const [auth, setAuth] = useState<OrgAuth>("ghCli");
   const [token, setToken] = useState("");
   const [scope, setScope] = useState<RepoScope>({ kind: "recent", maxRepos: 20 });
   const add = useMutation({
-    mutationFn: () => commands.addOrg(login, auth, auth === "token" ? token : null, scope),
+    mutationFn: () => (personal ? commands.addPersonalAccount : commands.addOrg)(login.trim(), auth, auth === "token" ? token : null, scope),
     onSuccess: () => {
       setLogin("");
       setToken("");
@@ -312,11 +329,25 @@ function AddOrg({ close }: { close: () => void }) {
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
-          add.mutate();
+          if (login.trim() && (!personal || validPersonalScope(scope))) add.mutate();
         }}
       >
-        <Field label="Organization">
-          <input className="input" placeholder="acme" value={login} onChange={(e) => setLogin(e.target.value)} autoFocus />
+        <Field label="Account type">
+          <div className="flex flex-wrap gap-4 text-[12.5px]">
+            {(["organization", "personal"] as const).map((next) => (
+              <label key={next} className="flex items-center gap-2">
+                <input type="radio" name="account-kind" checked={kind === next} onChange={() => {
+                  setKind(next);
+                  setScope(next === "personal" ? { kind: "selected", repos: [] } : { kind: "recent", maxRepos: 20 });
+                  add.reset();
+                }} />
+                {next === "personal" ? "Personal account" : "Organization"}
+              </label>
+            ))}
+          </div>
+        </Field>
+        <Field label={personal ? "Personal account login" : "Organization"}>
+          <input className="input" placeholder={personal ? "octocat" : "acme"} value={login} onChange={(e) => setLogin(e.target.value)} autoFocus />
         </Field>
         <Field label="Sign in">
           <div className="space-y-2 text-[12.5px]">
@@ -324,7 +355,12 @@ function AddOrg({ close }: { close: () => void }) {
               <input type="radio" checked={auth === "ghCli"} onChange={() => setAuth("ghCli")} />
               Use my GitHub CLI login (gh)
             </label>
-            {auth === "ghCli" && <GhStatusLine />}
+            {auth === "ghCli" && <GhStatusLine personal={personal} />}
+            {personal && (
+              <p className="text-[11.5px] text-ink-2">
+                Use a fine-grained token with this personal account as resource owner and repository permissions <b>Administration: Read</b> for runners and <b>Actions: Read</b> for jobs, for the selected repositories. A classic token needs <b>repo</b>, not organization administration permissions.
+              </p>
+            )}
             <label className="flex items-center gap-2">
               <input type="radio" checked={auth === "token"} onChange={() => setAuth("token")} />
               Paste a token instead
@@ -332,19 +368,19 @@ function AddOrg({ close }: { close: () => void }) {
             {auth === "token" && (
               <>
                 <input className="input" type="password" placeholder="github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} />
-                <p className="text-[11.5px] text-ink-2">
+                {!personal && <p className="text-[11.5px] text-ink-2">
                   Fine-grained token with this organization as resource owner: organization permission{" "}
                   <b>Self-hosted runners: Read</b> and repository permission <b>Actions: Read</b>. Stored in your Keychain.
-                </p>
+                </p>}
               </>
             )}
           </div>
         </Field>
-        <Field label="Jobs and queue">
-          <ScopePicker value={scope} onChange={setScope} />
+        <Field label={personal ? "Repositories for runners, jobs and queue" : "Jobs and queue"}>
+          <ScopePicker key={kind} value={scope} onChange={setScope} personal={personal} />
         </Field>
         <div className="flex items-center gap-2">
-          <Button small type="submit" variant="primary" disabled={!login || (auth === "token" && !token) || add.isPending}>
+          <Button small type="submit" variant="primary" disabled={!login.trim() || (auth === "token" && !token) || add.isPending || (personal && !validPersonalScope(scope))}>
             {add.isPending ? "Checking access…" : "Add"}
           </Button>
           <Button small variant="ghost" onClick={close}>Cancel</Button>

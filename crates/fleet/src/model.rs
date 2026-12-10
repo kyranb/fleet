@@ -71,7 +71,9 @@ pub(crate) fn inventory_machine_key(host_id: &str) -> String {
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct OrgConfig {
-    /// GitHub organization login, e.g. `acme`.
+    #[serde(default)]
+    pub kind: GithubAccountKind,
+    /// GitHub organization or personal account login, e.g. `acme`.
     pub login: String,
     /// API base, `https://api.github.com` unless GitHub Enterprise Server.
     #[serde(default = "default_api_base")]
@@ -81,6 +83,25 @@ pub struct OrgConfig {
     /// Where the API token comes from.
     #[serde(default)]
     pub auth: OrgAuth,
+}
+
+impl OrgConfig {
+    /// Keep existing organization credential keys; personal credentials have a separate namespace.
+    pub fn key(&self) -> String {
+        match self.kind {
+            GithubAccountKind::Organization => self.login.to_lowercase(),
+            GithubAccountKind::Personal => format!("personal:{}", self.login.to_lowercase()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum GithubAccountKind {
+    #[default]
+    Organization,
+    Personal,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
@@ -137,7 +158,7 @@ impl<T> Timed<T> {
 pub struct Observations {
     pub tailscale: Option<Timed<TailnetSnapshot>>,
     pub tailscale_error: Option<Timed<String>>,
-    /// Keyed by org login (lowercase).
+    /// Keyed by OrgConfig::key(), preserving organization logins and namespacing personal accounts.
     pub github: BTreeMap<String, OrgObservation>,
     /// Keyed by `inv:<host id>` or `ts:<node id>`.
     pub machines: BTreeMap<String, MachineObservation>,
@@ -161,6 +182,8 @@ pub struct OrgObservation {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GhRunner {
+    /// Repository-qualified identity for repository runners; None for organization runners.
+    pub repo: Option<String>,
     pub id: u64,
     pub name: String,
     pub os: String,
@@ -377,10 +400,11 @@ pub enum RunnerActivity {
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerView {
-    /// Stable selection key: `gh:<org>:<id>`, or `inv:<host>:<runner>` for an
+    /// Stable selection key: `gh:<org>:<id>`, `gh:repo:<owner>/<repo>:<id>`, or `inv:<host>:<runner>` for an
     /// inventory runner GitHub doesn't list.
     pub key: String,
     pub name: String,
+    /// GitHub runner scope: an organization login or personal `owner/repo`.
     pub org: Option<String>,
     pub machine_id: Option<String>,
     pub installed: Tri,
@@ -478,6 +502,7 @@ pub struct QueuedJobView {
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub struct OrgStatusView {
+    pub kind: GithubAccountKind,
     pub login: String,
     pub has_token: bool,
     pub runners_as_of: Option<DateTime<Utc>>,

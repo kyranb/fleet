@@ -447,6 +447,7 @@ fn checked_github(plan: &FleetPlanInputs, org: &str, name: &str, host: &Host, no
         org: org.to_string(),
         update: None,
         runner: GhRunner {
+            repo: None,
             id: u64::try_from(runner.id).ok()?,
             name: runner.name.clone(),
             os: match host.platform {

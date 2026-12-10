@@ -309,7 +309,10 @@ fn github_issues(view: &FleetView) -> Vec<FleetIssue> {
     let mut issues = Vec::new();
     if let Some(org) = &view.plan.organization
         && view.source == DataSource::Live
-        && !view.orgs.iter().any(|o| o.login.eq_ignore_ascii_case(&org.name))
+        && !view
+            .orgs
+            .iter()
+            .any(|o| o.kind == crate::model::GithubAccountKind::Organization && o.login.eq_ignore_ascii_case(&org.name))
     {
         let mut issue = FleetIssue::new(
             "watch-org",
@@ -327,7 +330,11 @@ fn github_issues(view: &FleetView) -> Vec<FleetIssue> {
             .or_else(|| (!org.has_token).then_some("Token missing from Keychain"))
         {
             let mut issue = FleetIssue::new(
-                format!("org:{}", org.login),
+                if org.kind == crate::model::GithubAccountKind::Personal {
+                    format!("org:personal:{}", org.login)
+                } else {
+                    format!("org:{}", org.login)
+                },
                 Github,
                 format!("GitHub: {}", org.login),
                 error,

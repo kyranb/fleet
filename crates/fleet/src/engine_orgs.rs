@@ -9,7 +9,9 @@ use futures::future::join_all;
 use super::{Engine, EngineError, EngineState};
 use crate::gh;
 use crate::github::{GithubClient, GithubError};
-use crate::model::{AppConfig, OrgAuth, OrgConfig, OrgObservation, RepoScope, Timed, default_api_base};
+use crate::model::{
+    AppConfig, GithubAccountKind, OrgAuth, OrgConfig, OrgObservation, RepoScope, Timed, default_api_base,
+};
 use crate::sync::{MutexExt, RwLockExt};
 
 /// How often recent `actions/runner` releases are read.
@@ -34,12 +36,7 @@ impl EngineState {
     // Account commits exclude credential resolution. Ordinary config reads stay available
     // while a native credential operation is waiting for the user.
     fn current_org(&self, key: &str) -> Option<OrgConfig> {
-        self.config
-            .read_locked()
-            .orgs
-            .iter()
-            .find(|o| o.login.to_lowercase() == key)
-            .cloned()
+        self.config.read_locked().orgs.iter().find(|o| o.key() == key).cloned()
     }
 
     fn update_org_observation(&self, key: String, org: &OrgConfig, edit: impl FnOnce(&mut OrgObservation)) {
@@ -52,7 +49,7 @@ impl EngineState {
 
     fn check_org(&self, org: &OrgConfig) -> Result<(), EngineError> {
         if self
-            .current_org(&org.login.to_lowercase())
+            .current_org(&org.key())
             .is_some_and(|current| current.added_at == org.added_at && current.api_base == org.api_base)
         {
             Ok(())
@@ -128,7 +125,7 @@ impl Engine {
         org: &OrgConfig,
         _account: &tokio::sync::RwLockReadGuard<'_, ()>,
     ) -> Result<Arc<GithubClient>, GithubAuthError> {
-        let key = org.login.to_lowercase();
+        let key = org.key();
         if self.state.current_org(&key).as_ref() != Some(org) {
             return Err(GithubAuthError::SettingsChanged);
         }
@@ -149,7 +146,7 @@ impl Engine {
     async fn org_token(&self, org: &OrgConfig) -> Result<String, GithubAuthError> {
         Ok(match org.auth {
             OrgAuth::Token => {
-                let account = org.login.to_lowercase();
+                let account = org.key();
                 let secrets = self.state.secrets.clone();
                 tokio::task::spawn_blocking(move || secrets.get(&account))
                     .await
@@ -164,7 +161,7 @@ impl Engine {
     /// GitHub errors, reworded for how this org signs in.
     fn github_error_text(&self, org: &OrgConfig, e: &GithubError) -> String {
         match (org.auth, e) {
-            (OrgAuth::GhCli, GithubError::Forbidden(_)) => format!(
+            (OrgAuth::GhCli, GithubError::Forbidden(_)) if org.kind == GithubAccountKind::Organization => format!(
                 "Your gh login can't list {}'s runners. GitHub requires the {} scope (and org owner rights) for that. Run `{}` in Terminal.",
                 org.login,
                 gh::RUNNERS_SCOPE,
@@ -186,7 +183,7 @@ impl Engine {
     ) {
         let orgs = self.config().orgs;
         join_all(orgs.iter().map(|org| async {
-            let key = org.login.to_lowercase();
+            let key = org.key();
             let account = self.state.org_accounts.read().await;
             let client = match self.github_client(org, &account).await {
                 Ok(client) => client,
@@ -228,7 +225,7 @@ impl Engine {
     /// Organization runners for every org, then runner releases when due.
     pub async fn poll_github_runners(&self) {
         self.poll_github(
-            async |client, org| client.org_runners(&org.login).await,
+            async |client, org| client.account_runners(org).await,
             // A 403 here means the credential can't list runners. Fetching the token
             // again picks up a fix such as `gh auth refresh --scopes admin:org`.
             |e| matches!(e, GithubError::Unauthorized | GithubError::Forbidden(_)),
@@ -299,24 +296,59 @@ impl Engine {
         repo_scope: RepoScope,
         api_base: Option<String>,
     ) -> Result<(), EngineError> {
-        let login = login.trim().trim_start_matches('@').to_string();
-        if login.is_empty() || login.contains('/') || login.contains(' ') {
-            return Err(EngineError::Invalid("Enter an organization login, like `acme`.".into()));
+        self.add_account(
+            OrgConfig {
+                kind: GithubAccountKind::Organization,
+                login: login.into(),
+                auth,
+                repo_scope,
+                api_base: api_base.unwrap_or_else(default_api_base),
+                added_at: Utc::now(),
+            },
+            token,
+        )
+        .await
+    }
+
+    /// Add a read-only personal account watching explicitly selected repositories.
+    pub async fn add_personal_account(
+        &self,
+        login: &str,
+        auth: OrgAuth,
+        token: Option<&str>,
+        repo_scope: RepoScope,
+        api_base: Option<String>,
+    ) -> Result<(), EngineError> {
+        self.add_account(
+            OrgConfig {
+                kind: GithubAccountKind::Personal,
+                login: login.into(),
+                auth,
+                repo_scope,
+                api_base: api_base.unwrap_or_else(default_api_base),
+                added_at: Utc::now(),
+            },
+            token,
+        )
+        .await
+    }
+
+    async fn add_account(&self, mut org: OrgConfig, token: Option<&str>) -> Result<(), EngineError> {
+        org.login = org.login.trim().trim_start_matches('@').to_string();
+        let login = org.login.clone();
+        if login.is_empty() || !login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(EngineError::Invalid(
+                "Enter a GitHub account login, like `acme`.".into(),
+            ));
         }
-        let key = login.to_lowercase();
-        if self.config().orgs.iter().any(|o| o.login.to_lowercase() == key) {
+        validate_scope(org.kind, &mut org.repo_scope)?;
+        let key = org.key();
+        if self.state.current_org(&key).is_some() {
             return Err(EngineError::Invalid(format!("{login} is already added.")));
         }
-        let api_base = api_base.unwrap_or_else(default_api_base);
-        let org = OrgConfig {
-            login: login.clone(),
-            api_base: api_base.clone(),
-            repo_scope,
-            added_at: Utc::now(),
-            auth,
-        };
+        let auth = org.auth;
         let token = match auth {
-            OrgAuth::GhCli => gh::token(&gh::host_for_api_base(&api_base))
+            OrgAuth::GhCli => gh::token(&gh::host_for_api_base(&org.api_base))
                 .await
                 .map_err(|e| EngineError::Invalid(e.to_string()))?,
             OrgAuth::Token => {
@@ -327,9 +359,9 @@ impl Engine {
                 t.to_string()
             }
         };
-        let client = GithubClient::new(&api_base, &token);
+        let client = GithubClient::new(&org.api_base, &token);
         let runners = client
-            .org_runners(&login)
+            .account_runners(&org)
             .await
             .map_err(|e| EngineError::Invalid(self.github_error_text(&org, &e)))?;
 
@@ -365,13 +397,13 @@ impl Engine {
             .map_err(|e| EngineError::Invalid(e.to_string()))?;
         let client = GithubClient::new(&org.api_base, &token);
         client
-            .org_runners(&org.login)
+            .account_runners(&org)
             .await
             .map_err(|e| EngineError::Invalid(self.github_error_text(&org, &e)))?;
         self.commit_org(move |state| {
             state.check_org(&org)?;
             state.update_config(|c| {
-                if let Some(o) = c.orgs.iter_mut().find(|o| o.login.to_lowercase() == key) {
+                if let Some(o) = c.orgs.iter_mut().find(|o| o.key() == key) {
                     o.auth = OrgAuth::GhCli;
                 }
             })?;
@@ -387,7 +419,7 @@ impl Engine {
         let orgs = self.config().orgs;
         let cache = self.state.github.locked();
         for o in orgs.iter().filter(|o| o.auth == OrgAuth::GhCli) {
-            if let Some(client) = cache.get(&o.login.to_lowercase()) {
+            if let Some(client) = cache.get(&o.key()) {
                 client.expire_token();
             }
         }
@@ -398,11 +430,11 @@ impl Engine {
         let org = self.find_org(login)?;
         let token = token.trim().to_string();
         let client = GithubClient::new(&org.api_base, &token);
-        client.org_runners(&org.login).await?;
+        client.account_runners(&org).await?;
         self.commit_org(move |state| {
             state.check_org(&org)?;
             state.save_credential(&key, &token, |c| {
-                if let Some(o) = c.orgs.iter_mut().find(|o| o.login.to_lowercase() == key) {
+                if let Some(o) = c.orgs.iter_mut().find(|o| o.key() == key) {
                     o.auth = OrgAuth::Token;
                 }
             })?;
@@ -412,19 +444,27 @@ impl Engine {
         .await
     }
 
-    pub fn set_org_scope(&self, login: &str, scope: RepoScope) -> Result<(), EngineError> {
+    pub fn set_org_scope(&self, login: &str, mut scope: RepoScope) -> Result<(), EngineError> {
         let key = login.to_lowercase();
+        validate_scope(self.find_org(login)?.kind, &mut scope)?;
         self.state.update_config(|c| {
-            if let Some(o) = c.orgs.iter_mut().find(|o| o.login.to_lowercase() == key) {
+            if let Some(o) = c.orgs.iter_mut().find(|o| o.key() == key) {
                 o.repo_scope = scope;
             }
-        })
+        })?;
+        // Runner discovery is repository-scoped for personal accounts. Never publish the old scope's runners.
+        if let Some(org) = self.state.current_org(&key)
+            && org.kind == GithubAccountKind::Personal
+        {
+            self.state.obs.write_locked().github.remove(&key);
+        }
+        Ok(())
     }
 
     pub async fn remove_org(&self, login: &str) -> Result<(), EngineError> {
         let key = login.to_lowercase();
         self.commit_org(move |state| {
-            state.update_config(|c| c.orgs.retain(|o| o.login.to_lowercase() != key))?;
+            state.update_config(|c| c.orgs.retain(|o| o.key() != key))?;
             state.delete_token(&key);
             state.github.locked().remove(&key);
             state.obs.write_locked().github.remove(&key);
@@ -432,6 +472,34 @@ impl Engine {
         })
         .await
     }
+}
+
+fn validate_scope(kind: GithubAccountKind, scope: &mut RepoScope) -> Result<(), EngineError> {
+    if kind == GithubAccountKind::Personal {
+        let RepoScope::Selected { repos } = scope else {
+            return Err(EngineError::Invalid(
+                "Select repositories for the personal account.".into(),
+            ));
+        };
+        for repo in repos.iter_mut() {
+            *repo = repo.trim().to_lowercase();
+            if repo.is_empty()
+                || repo == "."
+                || repo == ".."
+                || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            {
+                return Err(EngineError::Invalid(
+                    "Enter repository names without an owner or URL.".into(),
+                ));
+            }
+        }
+        repos.sort();
+        repos.dedup();
+        if repos.is_empty() || repos.len() > crate::github::MAX_REPOS {
+            return Err(EngineError::Invalid("Select between 1 and 50 repositories.".into()));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

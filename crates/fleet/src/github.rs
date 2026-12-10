@@ -20,7 +20,7 @@ use reqwest::header::{ACCEPT, ETAG, HeaderMap, IF_NONE_MATCH, LINK, USER_AGENT};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{GhJob, GhRunner, JobScan, RateLimit, RepoScope};
+use crate::model::{GhJob, GhRunner, GithubAccountKind, JobScan, OrgConfig, RateLimit, RepoScope};
 use crate::runner_version::RunnerRelease;
 use crate::sync::MutexExt;
 
@@ -343,6 +343,41 @@ impl GithubClient {
         Ok(runners.items.into_iter().map(RawRunner::into_model).collect())
     }
 
+    /// List repository runners without organization permissions. Repository identities stay separate.
+    pub async fn account_runners(&self, account: &OrgConfig) -> Result<Vec<GhRunner>, GithubError> {
+        if account.kind == GithubAccountKind::Organization {
+            return self.org_runners(&account.login).await;
+        }
+        let RepoScope::Selected { repos } = &account.repo_scope else {
+            return Err(GithubError::Decode(
+                "Select repositories for the personal account.".into(),
+            ));
+        };
+        let mut all = Vec::new();
+        for repo in repos {
+            let full = format!("{}/{repo}", account.login).to_lowercase();
+            let runners = self.collection::<RawRunner>(
+                &format!("/repos/{full}/actions/runners"), "runners", 100, MAX_RUNNER_PAGES,
+            ).await.map_err(|error| match error {
+                GithubError::Forbidden(msg) | GithubError::NotFound(msg) => GithubError::Forbidden(format!(
+                    "{msg}. Listing {full}'s runners needs repository Administration: read (classic tokens: repo), with repository admin access. No admin:org scope is needed."
+                )),
+                other => other,
+            })?;
+            if runners.truncated {
+                return Err(GithubError::Incomplete(format!(
+                    "Couldn't read all of {full}'s runners."
+                )));
+            }
+            all.extend(runners.items.into_iter().map(|raw| {
+                let mut runner = raw.into_model();
+                runner.repo = Some(full.clone());
+                runner
+            }));
+        }
+        Ok(all)
+    }
+
     /// The latest page of published `actions/runner` releases, newest first.
     pub async fn runner_releases(&self) -> Result<Vec<RunnerRelease>, GithubError> {
         #[derive(Deserialize)]
@@ -534,6 +569,7 @@ struct RawLabel {
 impl RawRunner {
     fn into_model(self) -> GhRunner {
         GhRunner {
+            repo: None,
             id: self.id,
             name: self.name,
             os: self.os,
@@ -676,6 +712,49 @@ mod tests {
         assert!(cache.get("/page/0").is_some(), "recently used pages stay");
         assert!(cache.get("/page/1").is_none(), "the least recently used page goes");
         assert!(cache.get("/page/new").is_some());
+    }
+
+    #[tokio::test]
+    async fn personal_runners_paginate_each_repository_and_report_repository_permissions() {
+        let router = Router::new().route(
+            "/repos/{owner}/{repo}/actions/runners",
+            get(
+                |Path((_, repo)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>| async move {
+                    if repo == "denied" {
+                        return (AxStatus::FORBIDDEN, Json(json!({"message": "Resource not accessible"})));
+                    }
+                    let page: u64 = q["page"].parse().unwrap();
+                    let runners = if page == 1 {
+                        (1..=100).map(|id| runner(id, "temporary", false)).collect::<Vec<_>>()
+                    } else {
+                        vec![runner(101, "last", true)]
+                    };
+                    (AxStatus::OK, Json(json!({"total_count": 101, "runners": runners})))
+                },
+            ),
+        );
+        let client = GithubClient::new(&serve(router).await, "repo-only");
+        let mut account = OrgConfig {
+            kind: GithubAccountKind::Personal,
+            login: "octocat".into(),
+            api_base: String::new(),
+            auth: crate::model::OrgAuth::Token,
+            added_at: Utc::now(),
+            repo_scope: RepoScope::Selected {
+                repos: vec!["web".into(), "api".into()],
+            },
+        };
+        let runners = client.account_runners(&account).await.unwrap();
+        assert_eq!(runners.len(), 202);
+        assert_eq!(runners[100].id, 101);
+        assert_eq!(runners[100].repo.as_deref(), Some("octocat/web"));
+        assert_eq!(runners[201].repo.as_deref(), Some("octocat/api"));
+        account.repo_scope = RepoScope::Selected {
+            repos: vec!["denied".into()],
+        };
+        let error = client.account_runners(&account).await.unwrap_err().to_string();
+        assert!(error.contains("Administration: read"), "{error}");
+        assert!(!error.contains("org owner"), "{error}");
     }
 
     #[tokio::test]
