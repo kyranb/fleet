@@ -8,10 +8,14 @@ import type { Tri } from "./Tri";
 
 export type RunnerView = { 
 /**
- * Stable selection key: `gh:<org>:<id>`, or `inv:<host>:<runner>` for an
+ * Stable selection key: `gh:<org>:<id>`, `gh:repo:<owner>/<repo>:<id>`, or `inv:<host>:<runner>` for an
  * inventory runner GitHub doesn't list.
  */
-key: string, name: string, org: string | null, machineId: string | null, installed: Tri, connected: Tri, activity: RunnerActivity, github: GithubRunnerFacts | null, local: LocalRunnerFacts | null, 
+key: string, name: string, 
+/**
+ * GitHub runner scope: an organization login or personal `owner/repo`.
+ */
+org: string | null, machineId: string | null, installed: Tri, connected: Tri, activity: RunnerActivity, github: GithubRunnerFacts | null, local: LocalRunnerFacts | null, 
 /**
  * Only set when the GitHub jobs API actually links a job to this runner.
  */

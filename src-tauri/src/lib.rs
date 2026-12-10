@@ -253,6 +253,7 @@ pub fn run() {
             commands::get_config,
             commands::refresh_now,
             commands::add_org,
+            commands::add_personal_account,
             commands::update_org_token,
             commands::set_org_scope,
             commands::remove_org,

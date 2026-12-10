@@ -14,10 +14,21 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("configuration notifications", () => {
+  it("adds a personal account with the same payload shape as an organization", async () => {
+    const { commands } = await import("./tauri");
+    const repoScope = { kind: "selected" as const, repos: ["web", "api"] };
+    await commands.addPersonalAccount("octocat", "ghCli", null, repoScope);
+    expect(invoke).toHaveBeenCalledWith("add_personal_account", {
+      login: "octocat", auth: "ghCli", token: null, repoScope,
+    });
+    expect(emit).not.toHaveBeenCalled();
+  });
+
   it("waits for each native configuration save without emitting a duplicate notification", async () => {
     const { commands } = await import("./tauri");
     const mutations = [
       () => commands.addOrg("example", "ghCli", null, { kind: "none" }),
+      () => commands.addPersonalAccount("example", "ghCli", null, { kind: "selected", repos: ["web"] }),
       () => commands.useGhForOrg("example"),
       () => commands.updateOrgToken("example", "fake"),
       () => commands.setOrgScope("example", { kind: "none" }),

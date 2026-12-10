@@ -40,6 +40,8 @@ export const commands = {
   refreshNow: () => invoke<void>("refresh_now"),
   addOrg: (login: string, auth: OrgAuth, token: string | null, repoScope: RepoScope) =>
     invoke<void>("add_org", { login, auth, token, repoScope }),
+  addPersonalAccount: (login: string, auth: OrgAuth, token: string | null, repoScope: RepoScope) =>
+    invoke<void>("add_personal_account", { login, auth, token, repoScope }),
   getGhStatus: (): Promise<GhStatus> =>
     isTauri
       ? invoke("get_gh_status")

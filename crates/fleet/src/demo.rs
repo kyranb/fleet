@@ -30,6 +30,7 @@ pub fn dataset(now: DateTime<Utc>) -> (AppConfig, Observations) {
     let config = AppConfig {
         desktop_notifications: false,
         orgs: vec![OrgConfig {
+            kind: GithubAccountKind::Organization,
             login: ORG.into(),
             api_base: default_api_base(),
             repo_scope: RepoScope::Recent { max_repos: 20 },
@@ -259,6 +260,7 @@ fn peer(id: &str, host: &str, os: &str, online: bool, last_seen: Option<DateTime
 
 fn gh(id: u64, name: &str, busy: bool, labels: &[&str]) -> GhRunner {
     GhRunner {
+        repo: None,
         id,
         name: name.into(),
         os: if labels.contains(&"macOS") {

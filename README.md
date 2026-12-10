@@ -44,8 +44,9 @@ Fleet checks GitHub Releases for updates automatically, or you can check anytime
 
 - macOS 13+, with its built-in OpenSSH.
 - Tailscale, signed in to your tailnet. The app reads machines through the Tailscale CLI.
-- The GitHub CLI (`gh`), logged in as an organization owner. Monitoring can use a pasted token
-  instead; changes always use the `gh` login.
+- The GitHub CLI (`gh`), logged in with access to the repositories you watch. Organization
+  monitoring and inventory changes require organization owner access. Monitoring can use a
+  pasted token instead; changes always use the `gh` login.
 - Rust 1.93+, Node 22 and pnpm, only if building from source.
 - python3, only for `scripts/fleet-parity.sh`.
 
@@ -72,7 +73,8 @@ always uses demo data.
    `~/Library/Application Support/com.aarondfrancis.fleet/fleet.toml` (the default for DMG
    installs) or point to any path in **Settings (⌘,) ▸ General ▸ Inventory file**. The browser
    preview and tests work without one.
-2. **Settings (⌘,) ▸ GitHub ▸ Add organization…**. By default it uses your GitHub CLI login:
+2. **Settings (⌘,) ▸ GitHub ▸ Add account…**. Choose **Organization** or **Personal account**.
+   By default it uses your GitHub CLI login:
    the app asks `gh` for its token when it needs one and keeps it in memory only. Listing an
    organization's runners needs an organization owner and the `admin:org` scope. If your login
    lacks the scope, Settings shows the fix:
@@ -80,6 +82,12 @@ always uses demo data.
    fine-grained token instead (organization permission **Self-hosted runners: Read**,
    repository permission **Actions: Read**), which is stored in your Keychain. Access is checked
    before anything is saved.
+   For a personal account, enter 1–50 repository names owned by that account. Use a fine-grained
+   token with repository permissions **Administration: Read** (runners) and **Actions: Read**
+   (jobs), or a classic token with **repo** and repository admin access. Personal monitoring
+   does not require **admin:org**. Personal credentials are stored separately from organization
+   credentials. Repository runners and jobs appear even without a linked machine; installation
+   and reconciliation remain organization-only.
 3. Machines come from your tailnet; there's no Add step. Machines in the inventory or with
    runners on GitHub are listed under **Machines**. Other desktop and server machines sit in a
    collapsed **Other machines** group, where you can **Ignore** them (reversible under

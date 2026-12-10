@@ -103,7 +103,7 @@ export function RunnerDetail({
                 <Pill tone={st.tone} hollow={st.hollow}>{statusText}</Pill>
               </div>
               <p className="mt-1 text-[13px] text-ink-2">
-                Self-hosted runner{r.org ? <> for <CopyValue value={r.org} label="Organization" /></> : ""}
+                Self-hosted runner{r.org ? <> for <CopyValue value={r.org} label={r.org.includes("/") ? "Repository" : "Organization"} /></> : ""}
                 {machine ? (
                   <>
                     , on{" "}
@@ -244,7 +244,7 @@ export function RunnerDetail({
                   col={0}
                   row={0}
                 />
-                <ConfigCell label="Organization" value={r.org ? <CopyValue value={r.org} label="Organization" /> : "—"} col={1} row={0} />
+                <ConfigCell label={r.org?.includes("/") ? "Repository" : "Organization"} value={r.org ? <CopyValue value={r.org} label={r.org.includes("/") ? "Repository" : "Organization"} /> : "—"} col={1} row={0} />
                 <ConfigCell label="Runner ID" value={gh ? <CopyValue value={String(gh.id)} label="Runner ID" className="font-mono text-[13px]" /> : "—"} col={2} row={0} />
                 <ConfigCell label="Service" value={local?.serviceState ?? r.desired?.status?.serviceState ?? "—"} col={0} row={1} />
                 <ConfigCell
